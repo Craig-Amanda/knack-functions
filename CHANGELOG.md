@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-02
+
+<!-- pr:112 fix/copybody-skip-checkbox-column - amandajane-mo -->
+- `_copybody` no longer copies KTL's row-selection checkbox column (bulk edit, `_ebo`, `_bulk_actions`), so selecting rows doesn't add a blank first column to the paste.
+
 ## 2026-11-27
 
 <!-- pr:113 feat/sheet-import - CSWinnall -->

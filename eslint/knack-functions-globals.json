@@ -232,6 +232,7 @@
     "isElementVisible": "readonly",
     "isInOfficeHours": "readonly",
     "isInputEmpty": "readonly",
+    "isKtlCheckboxCell": "readonly",
     "isNodeList": "readonly",
     "isSceneToIgnore": "readonly",
     "isUserName": "readonly",
