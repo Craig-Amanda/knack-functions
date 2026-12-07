@@ -14426,7 +14426,8 @@ class KnackAPI {
      *   instance, see setSharedRatePerSecond) applies to every request first, so this only limits anything if that rate is raised above it.
      * @param {number} [options.retry429MaxAttempts=4] - Max attempts for 429 responses (initial + retries)
      * @param {number} [options.retry429BaseDelayMs=500] - Base delay in ms for exponential 429 backoff
-     * @param {number} [options.retry429MaxDelayMs=20000] - Max delay in ms for 429 backoff; also caps how long a 429 pauses every client's requests (never below retryDelayMin429, 1000 ms by default)
+     * @param {number} [options.retry429MaxDelayMs=20000] - Max delay in ms for 429 backoff; also caps how long a 429 pauses every client's requests (never below retryDelayMin429, 1000 ms by default).
+     *   A 429 whose Retry-After is longer than this fails at once, with the wait in the error's `retryAfterMs`, instead of retrying.
      */
     constructor(options = {}) {
         this.options = {
@@ -17130,16 +17131,23 @@ class KnackAPI {
                     const delay = status === 429
                         ? Math.max(backoffDelay, Number(min429Delay) || 0, this._getRetryAfterDelayMs(error))
                         : backoffDelay;
+                    // The longest a 429 may hold requests: this client's retryDelayMax, but never below the 429 floor.
+                    // The per-second limit clears in about a second; a longer Retry-After (e.g. the daily plan limit)
+                    // should neither hang every client nor leave this one waiting with its spinner and queue slot.
+                    const max429Wait = Math.max(maxDelay, Number(min429Delay) || 0);
                     if (status === 429) {
                         // Hold every instance's requests, not just this one's, so the app's request rate drops.
-                        // Capped at this client's retryDelayMax (at least the 429 floor): the per-second limit clears in
-                        // about a second, and a long Retry-After (e.g. the daily plan limit) should not hang every client.
-                        KnackAPI._pauseSharedRateGate(Math.min(delay, Math.max(maxDelay, Number(min429Delay) || 0)));
+                        KnackAPI._pauseSharedRateGate(Math.min(delay, max429Wait));
                         if (typeof options.onRateLimit429 === 'function') {
                             options.onRateLimit429();
                         }
                     }
-                    if (!isRetryable || attempt >= maxAttempts) {
+                    const retryAfterTooLong = status === 429 && delay > max429Wait;
+                    if (retryAfterTooLong) {
+                        normalizedError.retryAfterMs = delay;
+                        this._log('Not retrying: Knack asked to wait longer than retryDelayMax', { attempt, delay, max429Wait }, 'warn');
+                    }
+                    if (!isRetryable || attempt >= maxAttempts || retryAfterTooLong) {
                         throw normalizedError;
                     }
 

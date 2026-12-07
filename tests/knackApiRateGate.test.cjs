@@ -169,6 +169,27 @@ test('a long Retry-After pauses other clients for no longer than retry429MaxDela
     assert.ok(waitedMs >= 1400 && waitedMs < 3000, `the other client waited ${waitedMs}ms`);
 });
 
+test('a client that retries 429s fails at once when Retry-After is longer than retry429MaxDelayMs', async () => {
+    const { KnackAPI, starts } = loadKnackApi(() => ({ status: 429, headers: { 'Retry-After': '3600' } }));
+    const client = new KnackAPI({ retry429MaxDelayMs: 1500 });
+
+    const startedAt = performance.now();
+    await assert.rejects(client._request('https://api.knack.com/v1/a', { method: 'GET' }), (error) => {
+        assert.equal(error.status, 429);
+        assert.equal(error.retryAfterMs, 3600 * 1000);
+        return true;
+    });
+    assert.equal(starts.length, 1, 'no retry was sent');
+    assert.ok(performance.now() - startedAt < 1000, `failed after ${performance.now() - startedAt}ms`);
+});
+
+test('a client still retries a 429 whose Retry-After is within retry429MaxDelayMs', async () => {
+    const { KnackAPI, starts } = loadKnackApi(({ index }) => (index === 0 ? { status: 429, headers: { 'Retry-After': '1' } } : { status: 200 }));
+    const client = new KnackAPI({ retry429MaxDelayMs: 1500 });
+    await client._request('https://api.knack.com/v1/a', { method: 'GET' });
+    assert.equal(starts.length, 2);
+});
+
 test('a 429 on a client set to fail fast still pauses the other clients for the 429 floor', async () => {
     const { KnackAPI, starts } = loadKnackApi(({ index }) => (index === 0 ? { status: 429 } : { status: 200 }));
     const failFast = new KnackAPI({ retryOnStatus: [], retryDelayMax: 0 });
