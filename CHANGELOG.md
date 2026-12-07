@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-07
+
+<!-- pr:114 fix/shared-api-rate-gate - CSWinnall -->
+- `KnackAPI` instances now share one request-rate gate. Every attempt made through `_runRetriedRequest` (GET, write, upload and retry) waits for a slot. The default is 8 a second, released one every 125 ms, which leaves room for requests Knack and KTL send themselves. Before, each instance had its own 9-a-second write limit and GETs were not limited.
+- A 429 on any instance pauses every instance's requests for the retry delay. The pause is at least 1 s (or the `Retry-After` time) and at most that client's `retry429MaxDelayMs` (default 20000).
+- In a hidden tab, where browsers fire timers about once a second, a late timer lets out the requests it missed. It still allows no more than 8 in any one second.
+- After a 429 pause, the first request released is always a single one, even in a hidden tab.
+- A 429 whose `Retry-After` is longer than the client's `retry429MaxDelayMs` now fails at once, with the requested wait in `error.retryAfterMs`. Before, the client slept the full `Retry-After` (e.g. an hour for the daily plan limit) before retrying. A shorter `Retry-After` is still waited out and retried.
+- `options.timeout` is documented as counting network time only: time waiting in the write queue or for a gate slot is not included.
+- New `KnackAPI.setSharedRatePerSecond(n)` changes the shared rate straight away. It takes a whole number of at least 1 and throws on anything else.
+- The gate uses the monotonic clock (`performance.now`), so changing the computer's clock can't release requests early or stall the gate.
+- New test: `tests/knackApiRateGate.test.cjs`.
+
 ## 2026-12-02
 
 <!-- pr:112 fix/copybody-skip-checkbox-column - amandajane-mo -->
