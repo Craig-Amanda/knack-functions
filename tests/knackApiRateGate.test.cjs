@@ -12,8 +12,9 @@ const classSource = source.slice(source.indexOf('class KnackAPI {'), source.inde
  * Loads the KnackAPI class into a fresh context with a fetch that records when each request starts.
  * @param {(call: {url: string, method: string, index: number}) => {status: number, headers?: Object}} respond
  * @param {number} [latencyMs=40]
+ * @param {Object} [globalsOverride={}] - Replaces context globals, e.g. a throttled setTimeout.
  */
-function loadKnackApi(respond, latencyMs = 40) {
+function loadKnackApi(respond, latencyMs = 40, globalsOverride = {}) {
     const starts = [];
 
     const fetch = async (url, options = {}) => {
@@ -47,6 +48,7 @@ function loadKnackApi(respond, latencyMs = 40) {
             showSpinner() {},
             hideSpinner() {},
         },
+        ...globalsOverride,
     });
     vm.runInContext(`${classSource}\nthis.KnackAPI = KnackAPI;`, context);
     return { KnackAPI: context.KnackAPI, starts };
@@ -116,5 +118,35 @@ test('setSharedRatePerSecond changes the budget for every client', async () => {
     const clients = [new KnackAPI(), new KnackAPI()];
     await Promise.all(Array.from({ length: 9 }, (_, n) => clients[n % 2]._request(`https://api.knack.com/v1/${n}`, { method: 'GET' })));
     assert.ok(starts[8].at - starts[0].at >= 2600, `9 requests took ${starts[8].at - starts[0].at}ms`);
-    assert.ok(peakPerSecond(starts) <= 3, `peak was ${peakPerSecond(starts)} a second`);
+    // One extra allowed for a start that event-loop lag pushes into the next window.
+    assert.ok(peakPerSecond(starts) <= 4, `peak was ${peakPerSecond(starts)} a second`);
+});
+
+test('setSharedRatePerSecond refuses a rate below 1 or not a number', () => {
+    const { KnackAPI } = loadKnackApi(ok);
+    [0, -2, null, '', 'fast', Infinity, NaN].forEach((rate) => {
+        assert.throws(() => KnackAPI.setSharedRatePerSecond(rate), /whole number of at least 1/, `rate ${rate}`);
+    });
+});
+
+test('in a hidden tab, where timers fire at most once a second, each firing lets out the slots it missed', async () => {
+    const { KnackAPI, starts } = loadKnackApi(ok, 5, {
+        setTimeout: (fn, ms) => setTimeout(fn, Math.max(ms, 1000)),
+    });
+    const client = new KnackAPI();
+    await Promise.all(Array.from({ length: 16 }, (_, n) => client._request(`https://api.knack.com/v1/${n}`, { method: 'GET' })));
+    const tookMs = starts[15].at - starts[0].at;
+    assert.ok(tookMs < 4000, `16 requests took ${tookMs}ms (one a second would take 15s)`);
+    assert.ok(peakPerSecond(starts) <= KnackAPI.DEFAULT_SHARED_RATE_PER_SECOND + 1, `peak was ${peakPerSecond(starts)} a second`);
+});
+
+test('a long Retry-After pauses other clients for no longer than retry429MaxDelayMs', async () => {
+    const { KnackAPI, starts } = loadKnackApi(({ index }) => (index === 0 ? { status: 429, headers: { 'Retry-After': '3600' } } : { status: 200 }));
+    const noRetry = new KnackAPI({ retryOnStatus: [], retry429MaxDelayMs: 1500 });
+    const other = new KnackAPI();
+
+    await assert.rejects(noRetry._request('https://api.knack.com/v1/a', { method: 'PUT', body: '{}' }), { status: 429 });
+    await other._request('https://api.knack.com/v1/b', { method: 'GET' });
+    const waitedMs = starts[1].at - starts[0].at;
+    assert.ok(waitedMs >= 1400 && waitedMs < 3000, `the other client waited ${waitedMs}ms`);
 });

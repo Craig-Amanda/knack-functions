@@ -14306,13 +14306,13 @@ class KnackAPI {
      * The one request-rate gate shared by every KnackAPI instance on the page.
      * Knack limits requests per app (10 a second), not per client object, so an app's own client,
      * a second client with other retry rules and the bulk-actions fallback client must share one budget.
-     * Every attempt (GET, write, upload and retry) takes a slot. The default of 8 a second leaves room
-     * for requests Knack and KTL send themselves, which do not pass through this gate.
-     * Releases are spaced 1000 / maxPerSecond ms apart, which also keeps any one-second window to maxPerSecond
-     * and stops network jitter bunching two seconds' worth into one at Knack's end. `nextAt` is the earliest
-     * monotonic time (performance.now) the next request may start, so a change to the computer's clock cannot
-     * release early or stall the gate.
-     * @returns {{maxPerSecond: number, nextAt: number, waiters: Array<Function>, timerId: (number|null)}}
+     * Every attempt made through `_runRetriedRequest` (GET, write, upload and retry) takes a slot. The default
+     * of 8 a second leaves room for requests that do not pass through this gate: those Knack and KTL send
+     * themselves, including the view fetch `refreshView` asks Knack for.
+     * Releases are spaced 1000 / maxPerSecond ms apart, so network jitter cannot bunch two seconds' worth into
+     * one at Knack's end, and `released` caps any one-second window at maxPerSecond. Times are monotonic
+     * (performance.now), so a change to the computer's clock cannot release early or stall the gate.
+     * @returns {{maxPerSecond: number, nextAt: number, released: Array<number>, waiters: Array<Function>, timerId: (number|null)}}
      * @private
      */
     static _getSharedRateGate() {
@@ -14320,6 +14320,7 @@ class KnackAPI {
             KnackAPI._sharedRateGate = {
                 maxPerSecond: KnackAPI.DEFAULT_SHARED_RATE_PER_SECOND,
                 nextAt: 0,
+                released: [],
                 waiters: [],
                 timerId: null
             };
@@ -14333,8 +14334,11 @@ class KnackAPI {
      * @public
      */
     static setSharedRatePerSecond(maxPerSecond) {
-        const gate = KnackAPI._getSharedRateGate();
-        gate.maxPerSecond = Math.max(1, Math.floor(Number(maxPerSecond) || KnackAPI.DEFAULT_SHARED_RATE_PER_SECOND));
+        const rate = Math.floor(Number(maxPerSecond));
+        if (!Number.isFinite(rate) || rate < 1) {
+            throw new Error(`KnackAPI.setSharedRatePerSecond needs a whole number of at least 1, not ${maxPerSecond}.`);
+        }
+        KnackAPI._getSharedRateGate().maxPerSecond = rate;
         KnackAPI._drainSharedRateGate();
     }
 
@@ -14361,25 +14365,40 @@ class KnackAPI {
     }
 
     /**
-     * Releases waiting requests one at a time, each when `nextAt` is reached, and sets a timer for the next.
+     * Releases a waiting request once `nextAt` is reached, then sets one timer for the next release.
+     * A timer that fires late (browsers fire timers in hidden tabs about once a second) lets out the slots
+     * it missed in one go, still no more than maxPerSecond in any one second.
+     * @param {number|null} [timerDueAt=null] - When the timer that called this was due; null for a new request.
      * @private
      */
-    static _drainSharedRateGate() {
+    static _drainSharedRateGate(timerDueAt = null) {
         const gate = KnackAPI._getSharedRateGate();
-        if (gate.timerId) return;
+        if (gate.timerId || !gate.waiters.length) return;
 
-        while (gate.waiters.length) {
-            const now = performance.now();
-            if (gate.nextAt > now) {
-                gate.timerId = setTimeout(() => {
-                    gate.timerId = null;
-                    KnackAPI._drainSharedRateGate();
-                }, Math.ceil(gate.nextAt - now));
-                return;
-            }
-            gate.nextAt = now + 1000 / gate.maxPerSecond;
-            gate.waiters.shift()();
+        const now = performance.now();
+        const spacingMs = 1000 / gate.maxPerSecond;
+        while (gate.released.length && gate.released[0] <= now - 1000) {
+            gate.released.shift();
         }
+
+        if (gate.nextAt <= now) {
+            const lateMs = timerDueAt === null ? 0 : Math.max(0, now - timerDueAt);
+            let due = 1 + Math.floor(lateMs / spacingMs);
+            while (due > 0 && gate.waiters.length && gate.released.length < gate.maxPerSecond) {
+                gate.released.push(now);
+                gate.waiters.shift()();
+                due -= 1;
+                gate.nextAt = now + spacingMs;
+            }
+        }
+
+        if (!gate.waiters.length) return;
+        const windowFreeAt = gate.released.length < gate.maxPerSecond ? 0 : gate.released[0] + 1000;
+        const dueAt = Math.max(gate.nextAt, windowFreeAt);
+        gate.timerId = setTimeout(() => {
+            gate.timerId = null;
+            KnackAPI._drainSharedRateGate(dueAt);
+        }, Math.max(1, Math.ceil(dueAt - now)));
     }
 
     /**
@@ -17099,7 +17118,8 @@ class KnackAPI {
                         : backoffDelay;
                     if (status === 429) {
                         // Hold every instance's requests, not just this one's, so the app's request rate drops.
-                        KnackAPI._pauseSharedRateGate(delay);
+                        // Capped, so a long Retry-After cannot hang other clients' requests that will not wait that long.
+                        KnackAPI._pauseSharedRateGate(Math.min(delay, maxDelay));
                         if (typeof options.onRateLimit429 === 'function') {
                             options.onRateLimit429();
                         }
