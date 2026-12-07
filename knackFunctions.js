@@ -14313,7 +14313,7 @@ class KnackAPI {
      * `_drainSharedRateGate`), so network jitter cannot bunch two seconds' worth into
      * one at Knack's end, and `released` caps any one-second window at maxPerSecond. Times are monotonic
      * (performance.now), so a change to the computer's clock cannot release early or stall the gate.
-     * @returns {{maxPerSecond: number, nextAt: number, released: Array<number>, waiters: Array<Function>, timerId: (number|null)}}
+     * @returns {{maxPerSecond: number, nextAt: number, pausedUntil: number, released: Array<number>, waiters: Array<Function>, timerId: (number|null)}}
      * @private
      */
     static _getSharedRateGate() {
@@ -14321,6 +14321,7 @@ class KnackAPI {
             KnackAPI._sharedRateGate = {
                 maxPerSecond: KnackAPI.DEFAULT_SHARED_RATE_PER_SECOND,
                 nextAt: 0,
+                pausedUntil: 0,
                 released: [],
                 waiters: [],
                 timerId: null
@@ -14339,7 +14340,13 @@ class KnackAPI {
         if (!Number.isInteger(rate) || rate < 1) {
             throw new Error(`KnackAPI.setSharedRatePerSecond needs a whole number of at least 1, not ${maxPerSecond}.`);
         }
-        KnackAPI._getSharedRateGate().maxPerSecond = rate;
+        const gate = KnackAPI._getSharedRateGate();
+        gate.maxPerSecond = rate;
+        // Re-plan now rather than when a timer set at the old spacing fires.
+        if (gate.timerId) {
+            clearTimeout(gate.timerId);
+            gate.timerId = null;
+        }
         KnackAPI._drainSharedRateGate();
     }
 
@@ -14362,13 +14369,15 @@ class KnackAPI {
      */
     static _pauseSharedRateGate(delayMs) {
         const gate = KnackAPI._getSharedRateGate();
-        gate.nextAt = Math.max(gate.nextAt, performance.now() + Math.max(0, delayMs));
+        gate.pausedUntil = Math.max(gate.pausedUntil, performance.now() + Math.max(0, delayMs));
+        gate.nextAt = Math.max(gate.nextAt, gate.pausedUntil);
     }
 
     /**
      * Releases a waiting request once `nextAt` is reached, then sets one timer for the next release.
      * A timer that fires late (browsers fire timers in hidden tabs about once a second) lets out the slots
-     * it missed in one go, still no more than maxPerSecond in any one second.
+     * it missed in one go, still no more than maxPerSecond in any one second. Time spent in a 429 pause is
+     * not missed slots, so the first release after a pause is always a single request.
      * @param {number|null} [timerDueAt=null] - When the timer that called this was due; null for a new request.
      * @private
      */
@@ -14383,7 +14392,8 @@ class KnackAPI {
         }
 
         if (gate.nextAt <= now) {
-            const lateMs = timerDueAt === null ? 0 : Math.max(0, now - timerDueAt);
+            const resumingFromPause = timerDueAt !== null && timerDueAt <= gate.pausedUntil;
+            const lateMs = timerDueAt === null || resumingFromPause ? 0 : Math.max(0, now - timerDueAt);
             let due = 1 + Math.floor(lateMs / spacingMs);
             while (due > 0 && gate.waiters.length && gate.released.length < gate.maxPerSecond) {
                 gate.released.push(now);
@@ -14406,14 +14416,17 @@ class KnackAPI {
      * Creates a new KnackAPI instance
      * @param {Object} options - Configuration options
      * @param {boolean} [options.showSpinner=false] - Whether to show the Knack spinner during API calls
-     * @param {number} [options.timeout=60000] - Timeout for API requests in milliseconds
+     * @param {number} [options.timeout=60000] - Timeout for each request attempt in milliseconds. It counts network time only:
+     *   time spent waiting in the write queue or for a shared rate-gate slot (including a 429 pause) is not included.
      * @param {boolean} [options.debug=false] - Whether to log debug information to console
      * @param {boolean} [options.developerOnly=true] - Whether to restrict logs to developers only
      * @param {Array<string>} [options.developerRoles=['Developer']] - User roles considered as developers
     * @param {number} [options.writeConcurrency=6] - Max concurrent create/update/delete requests (use Infinity for no limit)
+     * @param {number} [options.writeRatePerSecond=9] - Per-instance limit on write starts. The shared gate (8 a second across every
+     *   instance, see setSharedRatePerSecond) applies to every request first, so this only limits anything if that rate is raised above it.
      * @param {number} [options.retry429MaxAttempts=4] - Max attempts for 429 responses (initial + retries)
      * @param {number} [options.retry429BaseDelayMs=500] - Base delay in ms for exponential 429 backoff
-     * @param {number} [options.retry429MaxDelayMs=20000] - Max delay in ms for 429 backoff; also caps how long a 429 pauses every client's requests (never below 1000 ms)
+     * @param {number} [options.retry429MaxDelayMs=20000] - Max delay in ms for 429 backoff; also caps how long a 429 pauses every client's requests (never below retryDelayMin429, 1000 ms by default)
      */
     constructor(options = {}) {
         this.options = {
