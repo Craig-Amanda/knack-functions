@@ -124,7 +124,7 @@ test('setSharedRatePerSecond changes the budget for every client', async () => {
 
 test('setSharedRatePerSecond refuses a rate below 1 or not a number', () => {
     const { KnackAPI } = loadKnackApi(ok);
-    [0, -2, null, '', 'fast', Infinity, NaN].forEach((rate) => {
+    [0, -2, 2.7, null, '', 'fast', Infinity, NaN].forEach((rate) => {
         assert.throws(() => KnackAPI.setSharedRatePerSecond(rate), /whole number of at least 1/, `rate ${rate}`);
     });
 });
@@ -149,4 +149,14 @@ test('a long Retry-After pauses other clients for no longer than retry429MaxDela
     await other._request('https://api.knack.com/v1/b', { method: 'GET' });
     const waitedMs = starts[1].at - starts[0].at;
     assert.ok(waitedMs >= 1400 && waitedMs < 3000, `the other client waited ${waitedMs}ms`);
+});
+
+test('a 429 on a client set to fail fast still pauses the other clients for the 429 floor', async () => {
+    const { KnackAPI, starts } = loadKnackApi(({ index }) => (index === 0 ? { status: 429 } : { status: 200 }));
+    const failFast = new KnackAPI({ retryOnStatus: [], retryDelayMax: 0 });
+    const other = new KnackAPI();
+
+    await assert.rejects(failFast._request('https://api.knack.com/v1/a', { method: 'PUT', body: '{}' }), { status: 429 });
+    await other._request('https://api.knack.com/v1/b', { method: 'GET' });
+    assert.ok(starts[1].at - starts[0].at >= 1000, `the other client waited ${starts[1].at - starts[0].at}ms`);
 });
