@@ -3660,6 +3660,7 @@ function createBulkActionRunner(options = {}) {
 }
 
 const bulkActionControllerStore = new Map();
+const bulkActionSelectionChangeHandlers = new Map();
 const bulkActionWorkflowRegistry = new Set();
 let bulkActionControllerLifecycleBound = false;
 
@@ -3680,6 +3681,20 @@ function bulkActionSyncControllerVisibility() {
             bulkActionControllerStore.delete(viewId);
         }
     });
+}
+
+/**
+ * Returns one selection-change handler per view that forwards to that view's current controller.
+ * KTL keeps row/master/shift-click handlers on the view element, which Knack reuses across renders
+ * (paging, search, filters); a stable reference stops each render adding another handler.
+ * @param {string} viewId - Normalized view id.
+ * @returns {Function} Selection-change handler.
+ */
+function bulkActionGetSelectionChangeHandler(viewId) {
+    if (!bulkActionSelectionChangeHandlers.has(viewId)) {
+        bulkActionSelectionChangeHandlers.set(viewId, () => bulkActionControllerStore.get(viewId)?.syncSelectionFromDom());
+    }
+    return bulkActionSelectionChangeHandlers.get(viewId);
 }
 
 /**
@@ -4425,7 +4440,10 @@ async function bulkActionPrepareReplicateOperations({ mode = 'create', remaining
 
         try {
             const payload = { ...basePayload };
-            const sourceRecord = sourceController?.recordById?.get?.(targetId) || null;
+            // Basket items ticked on another page, search or filter aren't in recordById, so fall back to the record stored with the item.
+            const sourceRecord = sourceController?.recordById?.get?.(targetId)
+                || sourceController?.basketItems?.find?.((item) => item?.recordId === targetId)?.sourceRecord
+                || null;
 
             if (typeof action?.dataCallback === 'function') {
                 const additions = await action.dataCallback({ ...payload }, {
@@ -5434,6 +5452,7 @@ class BulkActionModal {
 function ensureBulkActionCheckboxes(viewId, selectionConfig, handlers = {}) {
     if (typeof ktl?.views?.addCheckboxesToTable !== 'function') return;
     const selectionScope = knackValueResolver.toStringSafe(selectionConfig?.scope || 'ktlCheckbox') || 'ktlCheckbox';
+    const { onSelectionChange } = handlers;
 
     ktl.views.addCheckboxesToTable(viewId, {
         withMaster: true,
@@ -5452,21 +5471,10 @@ function ensureBulkActionCheckboxes(viewId, selectionConfig, handlers = {}) {
         rowCheckboxClasses: [selectionConfig?.rowCheckboxClass].filter(Boolean),
         masterCheckboxClasses: [selectionConfig?.masterCheckboxClass].filter(Boolean),
         enhanceExisting: true,
-        onMasterChange: () => {
-            if (typeof handlers.onSelectionChange === 'function') {
-                handlers.onSelectionChange();
-            }
-        },
-        onRowChange: () => {
-            if (typeof handlers.onSelectionChange === 'function') {
-                handlers.onSelectionChange();
-            }
-        },
-        shiftClickChangeHandler: () => {
-            if (typeof handlers.onSelectionChange === 'function') {
-                handlers.onSelectionChange();
-            }
-        },
+        // KTL de-duplicates these by reference, so pass the caller's (stable) handler straight through.
+        onMasterChange: onSelectionChange,
+        onRowChange: onSelectionChange,
+        shiftClickChangeHandler: onSelectionChange,
     });
 
     const viewElement = bulkActionFindViewRoot(viewId);
@@ -5781,18 +5789,6 @@ class BulkActionGridController {
     }
 
     /**
-     * Replaces the basket contents with the supplied record ids.
-     * @param {Array<string>} [recordIds=[]] - Replacement record ids.
-     * @returns {Array<Object>} Updated basket items.
-     */
-    replaceBasketFromRecordIds(recordIds = []) {
-        const nextItems = this.basketStore.setItems(this.buildBasketItems(recordIds));
-        this.basketItems = nextItems;
-        this.refreshUi({ restoreSelection: true });
-        return nextItems;
-    }
-
-    /**
      * Removes records from the basket.
      * @param {Array<string>} [recordIds=[]] - Record ids to remove.
      * @returns {Array<Object>} Updated basket items.
@@ -6027,17 +6023,27 @@ class BulkActionGridController {
     }
 
     /**
-     * Rebuilds basket contents from the current DOM checkbox selection.
+     * Applies the current page's checkbox selection to the basket. Only rows on this page are
+     * touched: ticked rows are added, unticked rows removed, and items from other pages, searches
+     * or filters are kept.
      * @returns {void}
      */
     syncSelectionFromDom() {
         const viewElement = this.resolveViewElement();
         if (!viewElement) return;
 
-        bulkActionRemoveNonSelectableRowCheckboxes(viewElement, this.bulkActionConfig.selection.rowCheckboxClass);
-        const rowCheckboxes = bulkActionGetSelectableRowCheckboxes(viewElement, this.bulkActionConfig.selection.rowCheckboxClass);
-        const checkedIds = rowCheckboxes.filter((checkbox) => checkbox.checked).map((checkbox) => bulkActionGetRowCheckboxRecordId(checkbox)).filter(Boolean);
-        this.replaceBasketFromRecordIds(checkedIds);
+        const { rowCheckboxClass } = this.bulkActionConfig.selection;
+        bulkActionRemoveNonSelectableRowCheckboxes(viewElement, rowCheckboxClass);
+        const checkedIds = new Set(this.getSelectedRecordIds());
+        const uncheckedIds = new Set(bulkActionGetSelectableRowCheckboxes(viewElement, rowCheckboxClass)
+            .map((checkbox) => bulkActionGetRowCheckboxRecordId(checkbox))
+            .filter((recordId) => recordId && !checkedIds.has(recordId)));
+
+        const keptItems = this.basketStore.getItems().filter((item) => !uncheckedIds.has(item.recordId));
+        const keptIds = new Set(keptItems.map((item) => item.recordId));
+        const addedItems = this.buildBasketItems([...checkedIds].filter((recordId) => !keptIds.has(recordId)));
+        this.basketItems = this.basketStore.setItems([...keptItems, ...addedItems]);
+        this.refreshUi({ restoreSelection: true });
     }
 
     /**
@@ -6288,7 +6294,7 @@ class BulkActionGridController {
         bulkActionControllerStore.set(this.viewId, this);
         this.rebuildRecordMaps();
         ensureBulkActionCheckboxes(this.viewId, this.bulkActionConfig.selection, {
-            onSelectionChange: () => this.syncSelectionFromDom()
+            onSelectionChange: bulkActionGetSelectionChangeHandler(this.viewId)
         });
         this.renderButtonBar();
         this.refreshUi({ restoreSelection: true });
