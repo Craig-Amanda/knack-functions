@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-11
+
+<!-- pr:115 claude/project-thread-pyyek8 - CSWinnall -->
+- `_bulk_actions`: the basket now keeps selections across pages, searches and filters. Ticking, unticking or select-all only changes the rows on the current page.
+- `_bulk_actions`: each tick runs the basket sync once, however many times the grid has re-rendered. Shift-click range select now updates the current grid's basket.
+- `_bulk_actions`: ticked rows on the current page show their latest label in the basket.
+- `_bulk_actions`: form actions' `dataCallback` gets `sourceRecord` for basket items ticked on another page.
+- New test: `tests/bulkActionBasketSelection.test.cjs`.
+
 ## 2026-12-07
 
 <!-- pr:114 fix/shared-api-rate-gate - CSWinnall -->
