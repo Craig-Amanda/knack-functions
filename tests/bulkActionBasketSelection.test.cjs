@@ -48,6 +48,7 @@ const memoryStorage = {
 };
 
 window.syncCalls = 0;
+window.labelSuffix = '';
 window.ktl = { views: { addCheckboxesToTable(viewId, cfg) {
     const view = document.getElementById(viewId);
     const addHandler = (target, key, handler) => {
@@ -101,7 +102,7 @@ window.renderPage = (recordIds) => {
         rowRecords: recordIds.map((id) => ({ id })),
         labelFieldIds: [],
         actions: [],
-        bulkActionsApi: { getRecordLabel: (record) => 'Label ' + record.id },
+        bulkActionsApi: { getRecordLabel: (record) => 'Label ' + record.id + window.labelSuffix },
         bulkActionConfig: { selection: { scope: 'ktlCheckbox', rowCheckboxClass: ROW_CLASS, masterCheckboxClass: MASTER_CLASS } },
         recordById: new Map(),
         labelById: new Map(),
@@ -200,6 +201,20 @@ test('select-all and clear-all only change the current page rows', async () => {
 
     assert.deepEqual(result.afterSelectAll, ['r2', 'r4', 'r5']);
     assert.deepEqual(result.afterClearAll, ['r2']);
+});
+
+test('ticked rows on the current page take their label from the latest render', async () => {
+    await loadHarness();
+    const result = await page.evaluate(() => {
+        window.renderPage(['r1', 'r2']);
+        window.tick('r1');
+        window.labelSuffix = ' (edited)';
+        window.renderPage(['r1', 'r2']);
+        window.tick('r2');
+        return window.renderPage(['r3']).basketItems.map((item) => item.label);
+    });
+
+    assert.deepEqual(result, ['Label r1 (edited)', 'Label r2 (edited)']);
 });
 
 test('re-rendering the same view element does not stack selection handlers', async () => {

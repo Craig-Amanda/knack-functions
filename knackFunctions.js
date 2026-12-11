@@ -3687,7 +3687,7 @@ function bulkActionSyncControllerVisibility() {
  * Returns one selection-change handler per view that forwards to that view's current controller.
  * KTL keeps row/master/shift-click handlers on the view element, which Knack reuses across renders
  * (paging, search, filters); a stable reference stops each render adding another handler.
- * @param {string} viewId - Normalized view id.
+ * @param {string} viewId - Normalised view id.
  * @returns {Function} Selection-change handler.
  */
 function bulkActionGetSelectionChangeHandler(viewId) {
@@ -4433,6 +4433,8 @@ function bulkActionResolveReplicationApi(api = {}) {
 async function bulkActionPrepareReplicateOperations({ mode = 'create', remainingIds = [], basePayload = {}, action, sourceController = null, processedRecordId = '', sourceViewId = '', record = null, recordFieldId = '', options = {} } = {}) {
     const preparedOperations = [];
     const failedIds = [];
+    // Basket items ticked on another page, search or filter aren't in recordById, so fall back to the record stored with the item.
+    const storedSourceRecords = new Map((sourceController?.basketItems || []).map((item) => [item?.recordId, item?.sourceRecord]));
 
     for (let index = 0; index < remainingIds.length; index += 1) {
         const targetId = knackValueResolver.toStringSafe(remainingIds[index]);
@@ -4440,10 +4442,7 @@ async function bulkActionPrepareReplicateOperations({ mode = 'create', remaining
 
         try {
             const payload = { ...basePayload };
-            // Basket items ticked on another page, search or filter aren't in recordById, so fall back to the record stored with the item.
-            const sourceRecord = sourceController?.recordById?.get?.(targetId)
-                || sourceController?.basketItems?.find?.((item) => item?.recordId === targetId)?.sourceRecord
-                || null;
+            const sourceRecord = sourceController?.recordById?.get?.(targetId) || storedSourceRecords.get(targetId) || null;
 
             if (typeof action?.dataCallback === 'function') {
                 const additions = await action.dataCallback({ ...payload }, {
@@ -6034,14 +6033,17 @@ class BulkActionGridController {
 
         const { rowCheckboxClass } = this.bulkActionConfig.selection;
         bulkActionRemoveNonSelectableRowCheckboxes(viewElement, rowCheckboxClass);
-        const checkedIds = new Set(this.getSelectedRecordIds());
-        const uncheckedIds = new Set(bulkActionGetSelectableRowCheckboxes(viewElement, rowCheckboxClass)
+        const pageIds = new Set(bulkActionGetSelectableRowCheckboxes(viewElement, rowCheckboxClass)
             .map((checkbox) => bulkActionGetRowCheckboxRecordId(checkbox))
-            .filter((recordId) => recordId && !checkedIds.has(recordId)));
+            .filter(Boolean));
+        // Ticked rows are rebuilt from this render so their labels stay current; basket order is kept.
+        const checkedItems = new Map(this.buildBasketItems(this.getSelectedRecordIds()).map((item) => [item.recordId, item]));
 
-        const keptItems = this.basketStore.getItems().filter((item) => !uncheckedIds.has(item.recordId));
+        const keptItems = this.basketStore.getItems()
+            .filter((item) => !pageIds.has(item.recordId) || checkedItems.has(item.recordId))
+            .map((item) => checkedItems.get(item.recordId) || item);
         const keptIds = new Set(keptItems.map((item) => item.recordId));
-        const addedItems = this.buildBasketItems([...checkedIds].filter((recordId) => !keptIds.has(recordId)));
+        const addedItems = [...checkedItems.values()].filter((item) => !keptIds.has(item.recordId));
         this.basketItems = this.basketStore.setItems([...keptItems, ...addedItems]);
         this.refreshUi({ restoreSelection: true });
     }
