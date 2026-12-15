@@ -67,6 +67,9 @@ test('hides empty header-only and field columns, keeps columns with a value', as
         // One row shows Survey Form: only Materials goes.
         assert.deepEqual(await run(page, row('Survey Form', '') + row('', ''), ['Survey Form', 'Materials']), ['Materials']);
 
+        // An icon-only link has no text but still counts as a value.
+        assert.deepEqual(await run(page, row('<a><i class="fa fa-file"></i></a>', '') + row('', ''), ['Survey Form', 'Materials']), ['Materials']);
+
         // Field ids still work, with or without the prefix.
         assert.deepEqual(await run(page, row('', '') + row('', ''), [2]), ['Notes']);
 

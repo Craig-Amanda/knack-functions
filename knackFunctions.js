@@ -13370,6 +13370,7 @@ function disableCellsByColHead(viewId, colHeadID) {
  * @param {string|number} viewId - View id (e.g. 'view_123').
  * @param {Array<string|number>} columnRefs - Columns to hide when empty: field ids (e.g. ['field_12']) or,
  *   for columns without a field, header text (e.g. ['Survey Form']), matched case-insensitively.
+ *   If two columns share the same header text, only the first is matched.
  * @returns {void}
  */
 function hideEmptyGridColumns(viewId, columnRefs) {
@@ -13390,7 +13391,9 @@ function hideEmptyGridColumns(viewId, columnRefs) {
         const cells = normalizedFieldId
             ? Array.from(viewElement.querySelectorAll(`tbody td.${normalizedFieldId}`))
             : dataRows.map((row) => row.children[columnIndex - 1]).filter(Boolean);
-        if (!cells.length || cells.some((cell) => cell.textContent.trim() !== '')) return;
+        // An icon-only link has no text, so a visible icon or image also counts as a value.
+        const hasContent = (cell) => cell.textContent.trim() !== '' || Boolean(cell.querySelector('img, svg, i'));
+        if (!cells.length || cells.some(hasContent)) return;
 
         const columnElements = normalizedFieldId
             ? [...viewElement.querySelectorAll(`th.${normalizedFieldId}, td.${normalizedFieldId}`)]
