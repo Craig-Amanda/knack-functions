@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-15
+
+<!-- pr:117 fix/search-select-double-save - amandajane-mo -->
+- `renderInteractiveTable`: a `search-select` pick now commits once. After typing in the search, picking an option, Enter or Tab also fired the input's native `change` event, so `onChange` ran twice for one pick (GAP-Track's price table added each typed pick twice). `closeEditor` now runs once per editor.
+- `renderInteractiveTable`: pressing Escape in a `search-select` after typing now cancels the edit. Before, the `change` event that followed still committed the cell (blank), firing `onChange`.
+
 ## 2026-12-11
 
 <!-- pr:115 claude/project-thread-pyyek8 - CSWinnall -->
