@@ -10813,6 +10813,12 @@ function renderInteractiveTable(config = {}) {
     };
 
     const closeEditor = (inputEl, commit, options = {}) => {
+        // An editor closes once. Picking a search-select option, Enter or Tab closes it, and so does the
+        // native change event the input fires as it loses focus (or is re-rendered away) after typing;
+        // that event can arrive during the first close. Without this guard each emitted onChange twice.
+        if (inputEl._kfEditorClosed) return;
+        inputEl._kfEditorClosed = true;
+
         const restoreFocus = options.restoreFocus !== false;
         const cell = inputEl.closest('.kfInteractiveTable__cell');
         if (!cell) return;
