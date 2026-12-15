@@ -2,6 +2,10 @@
 
 ## 2026-12-15
 
+<!-- pr:116 feat/hide-empty-grid-columns-by-header - amandajane-mo -->
+- `hideEmptyGridColumns` now also takes header text, so it can hide empty columns with no field behind them (page links, action links), e.g. `hideEmptyGridColumns('view_1', ['Survey Form'])`. Field ids work as before. A visible icon or image (an icon-only link) counts as a value, so its column stays.
+- New test: `tests/hideEmptyGridColumns.test.cjs`.
+
 <!-- pr:117 fix/search-select-double-save - amandajane-mo -->
 - `renderInteractiveTable`: a `search-select` pick now commits once. After typing in the search, picking an option, Enter or Tab also fired the input's native `change` event, so `onChange` ran twice for one pick (GAP-Track's price table added each typed pick twice). `closeEditor` now runs once per editor.
 - `renderInteractiveTable`: pressing Escape in a `search-select` after typing now cancels the edit. Before, the `change` event that followed still committed the cell (blank), firing `onChange`.

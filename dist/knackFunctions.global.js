@@ -13371,28 +13371,40 @@ function disableCellsByColHead(viewId, colHeadID) {
  * Use this instead of Knack's "hide if empty" when the column must stay visible for other cases
  * (e.g. inline-editable columns). Call it from the view's knack-view-render handler.
  * Columns are left alone when the grid has no rows, so headers still show on an empty table.
+ * Columns with no field behind them (page links, action links) are found by header text instead,
+ * e.g. a link column whose display rules hide its link on every row on the page.
  * @param {string|number} viewId - View id (e.g. 'view_123').
- * @param {Array<string|number>} fieldIds - Field ids of the columns to hide when empty (e.g. ['field_12']).
+ * @param {Array<string|number>} columnRefs - Columns to hide when empty: field ids (e.g. ['field_12']) or,
+ *   for columns without a field, header text (e.g. ['Survey Form']), matched case-insensitively.
+ *   If two columns share the same header text, only the first is matched.
  * @returns {void}
  */
-function hideEmptyGridColumns(viewId, fieldIds) {
+function hideEmptyGridColumns(viewId, columnRefs) {
     const normalizedViewId = knackNavigator.normalizeViewId(viewId);
     const viewElement = document.getElementById(normalizedViewId);
-    if (!viewElement || !Array.isArray(fieldIds)) return;
-    if (!viewElement.querySelector('tbody tr:not(.kn-table-group)')) return;
+    if (!viewElement || !Array.isArray(columnRefs)) return;
 
-    fieldIds.forEach((fieldId) => {
-        const normalizedFieldId = knackNavigator.normalizeFieldId(fieldId);
-        if (!normalizedFieldId) return;
+    const dataRows = Array.from(viewElement.querySelectorAll('tbody tr:not(.kn-table-group):not(.kn-tr-nodata)'));
+    if (!dataRows.length) return;
+    const headerCells = Array.from(viewElement.querySelectorAll('thead tr:last-child > th'));
 
-        const cells = Array.from(viewElement.querySelectorAll(`tbody td.${normalizedFieldId}`));
-        if (!cells.length || cells.some((cell) => cell.textContent.trim() !== '')) return;
+    columnRefs.forEach((columnRef) => {
+        const normalizedFieldId = knackNavigator.normalizeFieldId(columnRef);
+        const columnIndex = knackNavigator.getRenderedViewColumnIndex(normalizedViewId, normalizedFieldId || columnRef);
+        if (!normalizedFieldId && columnIndex < 1) return;
 
-        const columnIndex = knackNavigator.getRenderedViewColumnIndex(normalizedViewId, normalizedFieldId);
-        const columnElements = [
-            ...viewElement.querySelectorAll(`th.${normalizedFieldId}, td.${normalizedFieldId}`),
-            ...(columnIndex > 0 ? viewElement.querySelectorAll(`colgroup col:nth-child(${columnIndex})`) : []),
-        ];
+        // Field columns carry the field id as a class; header-only columns are found by position.
+        const cells = normalizedFieldId
+            ? Array.from(viewElement.querySelectorAll(`tbody td.${normalizedFieldId}`))
+            : dataRows.map((row) => row.children[columnIndex - 1]).filter(Boolean);
+        // An icon-only link has no text, so a visible icon or image also counts as a value.
+        const hasContent = (cell) => cell.textContent.trim() !== '' || Boolean(cell.querySelector('img, svg, i'));
+        if (!cells.length || cells.some(hasContent)) return;
+
+        const columnElements = normalizedFieldId
+            ? [...viewElement.querySelectorAll(`th.${normalizedFieldId}, td.${normalizedFieldId}`)]
+            : [headerCells[columnIndex - 1], ...cells].filter(Boolean);
+        if (columnIndex > 0) columnElements.push(...viewElement.querySelectorAll(`colgroup col:nth-child(${columnIndex})`));
         columnElements.forEach((element) => { element.style.display = 'none'; });
     });
 }
