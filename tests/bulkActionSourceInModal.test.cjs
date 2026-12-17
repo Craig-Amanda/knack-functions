@@ -26,6 +26,8 @@ const code = [
     sliceBlock('function bulkActionRestoreHashState('),
     sliceBlock('function bulkActionHashPathSegments('),
     sliceBlock('function bulkActionSourceReturnKind('),
+    sliceLine('const BULK_ACTION_REOPEN_HASH_SETTLE_MS'),
+    sliceBlock('function bulkActionWaitToLeaveFormPage('),
     sliceBlock('function bulkActionIsSourceModalFormClose('),
     sliceBlock('function bulkActionShouldReopenAfterFormClose('),
     sliceBlock('function bulkActionApplyBasketItemFailure('),
@@ -161,6 +163,21 @@ test('the grid is not reopened after the back button or a link to another page',
     const elsewhere = makeSandbox({ hash: '#venues2/venue-details/xyz/' });
     assert.equal(elsewhere.bulkActionReopenSourceModal(modalState), false);
     assert.equal(elsewhere.navigations.length, 0);
+});
+
+test('waits while Knack is still on the form page, then stops once it has left', async () => {
+    const sandbox = makeSandbox({ hash: '#venues2/update-venue-times/abc/bulk-request-venue-times/' });
+    let settled = false;
+    const waiting = sandbox.bulkActionWaitToLeaveFormPage(modalState).then(() => { settled = true; });
+
+    sandbox.timers.shift()();
+    await Promise.resolve();
+    assert.equal(settled, false, 'still on the form page, so it keeps waiting');
+
+    sandbox.window.location.hash = '#venues2/';
+    sandbox.runTimers();
+    await waiting;
+    assert.equal(settled, true);
 });
 
 test('a modal close only counts as the form closing once the form has rendered and gone', () => {

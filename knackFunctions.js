@@ -4081,6 +4081,27 @@ function bulkActionSourceReturnKind(currentPath, sourcePath) {
 }
 
 /**
+ * Waits (up to `BULK_ACTION_REOPEN_HASH_SETTLE_MS`) while the address is still on a page below the source grid's
+ * page, i.e. while Knack hasn't yet left the form's page after closing its modal.
+ * @param {Object} bulkState - Form-flow state with `sourceHashPath`.
+ * @returns {Promise<void>} Resolves once the address has moved on, or the wait runs out.
+ */
+function bulkActionWaitToLeaveFormPage(bulkState) {
+    const startedAt = Date.now();
+    return new Promise((resolve) => {
+        const check = () => {
+            const stillOnForm = bulkActionSourceReturnKind(bulkActionGetCurrentHashState().path, bulkState?.sourceHashPath) === 'inside';
+            if (stillOnForm && Date.now() - startedAt < BULK_ACTION_REOPEN_HASH_SETTLE_MS) {
+                window.setTimeout(check, 50);
+                return;
+            }
+            resolve();
+        };
+        window.setTimeout(check, 0);
+    });
+}
+
+/**
  * Decides whether a Knack modal close is the bulk form closing, for a form opened from a grid in a modal.
  * The grid is gone once its form opens, so the form closing is enough, but only once the form has rendered
  * (`tokenVerifiedAt`): the grid's own modal also closes as the form opens, and that is not the form closing.
@@ -6564,6 +6585,7 @@ async function replicateBulkActionSubmittedRecord({ action, bulkState, record, a
         }
         if (bulkState?.sourceInModal) {
             await bulkActionCloseModalIfOpen();
+            await bulkActionWaitToLeaveFormPage(bulkState);
             bulkActionReopenSourceModal(bulkState);
         }
         return { failedIds: [], total: recordIds.length };
@@ -6715,6 +6737,7 @@ async function replicateBulkActionSubmittedRecord({ action, bulkState, record, a
 
     await bulkActionCloseModalIfOpen();
     // A grid that was in a modal is reopened (and so reloaded); a grid on a normal page is still there and is refreshed below.
+    if (bulkState?.sourceInModal) await bulkActionWaitToLeaveFormPage(bulkState);
     if (!bulkActionReopenSourceModal(bulkState)) {
         bulkActionRestoreHashState({
             path: bulkState?.sourceHashPath,
@@ -6783,16 +6806,7 @@ function registerBulkActionFormReplicateWorkflow({ namespace = 'KNACK_BULK', act
                 // Waits (briefly) for Knack to leave the form's page first, so the reopen only happens when Knack has
                 // left the user on a page above the grid's, not after the back button or a link to another page.
                 if (bulkActionShouldReopenAfterFormClose(bulkState)) {
-                    const startedAt = Date.now();
-                    const reopenOnceSettled = () => {
-                        const stillOnForm = bulkActionSourceReturnKind(bulkActionGetCurrentHashState().path, bulkState.sourceHashPath) === 'inside';
-                        if (stillOnForm && Date.now() - startedAt < BULK_ACTION_REOPEN_HASH_SETTLE_MS) {
-                            window.setTimeout(reopenOnceSettled, 50);
-                            return;
-                        }
-                        bulkActionReopenSourceModal(bulkState);
-                    };
-                    window.setTimeout(reopenOnceSettled, 0);
+                    bulkActionWaitToLeaveFormPage(bulkState).then(() => bulkActionReopenSourceModal(bulkState));
                 }
                 if (typeof callback === 'function') {
                     callback(context || closeContext);
