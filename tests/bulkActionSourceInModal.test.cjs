@@ -22,7 +22,14 @@ const code = [
     sliceBlock('function escapeHtml('),
     sliceBlock('function bulkActionNormaliseLabelText('),
     sliceBlock('function bulkActionBuildFormNoticeItemList('),
+    sliceBlock('function bulkActionGetCurrentHashState('),
     sliceBlock('function bulkActionRestoreHashState('),
+    sliceBlock('function bulkActionHashPathSegments('),
+    sliceBlock('function bulkActionSourceReturnKind('),
+    sliceBlock('function bulkActionIsSourceModalFormClose('),
+    sliceBlock('function bulkActionShouldReopenAfterFormClose('),
+    sliceBlock('function bulkActionApplyBasketItemFailure('),
+    sliceBlock('function bulkActionRecordBasketItemFailure('),
     sliceBlock('function bulkActionReopenSourceModal('),
 ].join('\n');
 
@@ -31,7 +38,7 @@ const code = [
  * @param {Object} [options={}] - `hash` (current location hash) and `viewsOnPage` (view ids present).
  * @returns {Object} The sandbox, with `navigations`, `timers` and `runTimers()` for assertions.
  */
-function makeSandbox({ hash = '#home/', viewsOnPage = [] } = {}) {
+function makeSandbox({ hash = '#venues2/', viewsOnPage = [] } = {}) {
     const timers = [];
     const sandbox = {
         navigations: [],
@@ -40,6 +47,7 @@ function makeSandbox({ hash = '#home/', viewsOnPage = [] } = {}) {
         bulkActionControllerStore: new Map(),
         knackValueResolver: { toStringSafe: (value) => (value === null || value === undefined ? '' : String(value)) },
         knackNavigator: { normalizeViewId: (value) => String(value || '') },
+        classifyBulkActionFailure: (error) => ({ type: 'validation', message: String(error?.message || error) }),
         Date,
     };
     sandbox.window = {
@@ -131,4 +139,63 @@ test('an empty basket is not opened after the grid is reopened', () => {
     });
     sandbox.runTimers();
     assert.equal(opened, 0);
+});
+
+test('where the address is relative to the grid page', () => {
+    const sandbox = makeSandbox();
+    const source = '#venues2/update-venue-times/abc/';
+    assert.equal(sandbox.bulkActionSourceReturnKind('#venues2/', source), 'parent');
+    assert.equal(sandbox.bulkActionSourceReturnKind('#venues2', source), 'parent');
+    assert.equal(sandbox.bulkActionSourceReturnKind('#venues2/update-venue-times/abc', source), 'source');
+    assert.equal(sandbox.bulkActionSourceReturnKind('#venues2/update-venue-times/abc/bulk-request-venue-times/', source), 'inside');
+    assert.equal(sandbox.bulkActionSourceReturnKind('#venues2/venue-details/xyz/', source), 'elsewhere');
+    assert.equal(sandbox.bulkActionSourceReturnKind('#home/', source), 'elsewhere');
+    assert.equal(sandbox.bulkActionSourceReturnKind('#venues2/', ''), 'elsewhere');
+});
+
+test('the grid is not reopened after the back button or a link to another page', () => {
+    const onGridPage = makeSandbox({ hash: '#venues2/update-venue-times/abc/' });
+    assert.equal(onGridPage.bulkActionReopenSourceModal(modalState), false);
+    assert.equal(onGridPage.navigations.length, 0);
+
+    const elsewhere = makeSandbox({ hash: '#venues2/venue-details/xyz/' });
+    assert.equal(elsewhere.bulkActionReopenSourceModal(modalState), false);
+    assert.equal(elsewhere.navigations.length, 0);
+});
+
+test('a modal close only counts as the form closing once the form has rendered and gone', () => {
+    const sandbox = makeSandbox();
+    const rendered = { ...modalState, tokenVerifiedAt: 123 };
+    // The grid's own modal closing as the form opens: the form hasn't rendered yet.
+    assert.equal(sandbox.bulkActionIsSourceModalFormClose(modalState, { activeFormVisible: false }), false);
+    assert.equal(sandbox.bulkActionIsSourceModalFormClose(rendered, { activeFormVisible: true }), false);
+    assert.equal(sandbox.bulkActionIsSourceModalFormClose(rendered, { activeFormVisible: false }), true);
+    assert.equal(sandbox.bulkActionIsSourceModalFormClose({ ...rendered, sourceInModal: false }, {}), false);
+});
+
+test('only a cancel reopens the grid, not a submit or a grid on a normal page', () => {
+    const sandbox = makeSandbox();
+    assert.equal(sandbox.bulkActionShouldReopenAfterFormClose(modalState), true);
+    assert.equal(sandbox.bulkActionShouldReopenAfterFormClose({ ...modalState, submitting: true }), false);
+    assert.equal(sandbox.bulkActionShouldReopenAfterFormClose({ ...modalState, sourceInModal: false }), false);
+});
+
+test('a failure is written to the basket store when the grid controller is gone', () => {
+    const sandbox = makeSandbox();
+    let items = [{ recordId: 'r1' }, { recordId: 'r2' }];
+    const store = { getItems: () => items, setItems: (next) => { items = next; return next; } };
+    sandbox.bulkActionRecordBasketItemFailure({ store, recordId: 'r2', error: new Error('Date is required') });
+    assert.deepEqual(JSON.parse(JSON.stringify(items)), [
+        { recordId: 'r1' },
+        { recordId: 'r2', failureType: 'validation', failureMessage: 'Date is required' },
+    ]);
+});
+
+test('a failure goes through the grid controller when it is on screen', () => {
+    const sandbox = makeSandbox();
+    const calls = [];
+    const store = { getItems: () => { throw new Error('store should not be used'); }, setItems: () => {} };
+    const controller = { setBasketItemFailure: (id, error) => calls.push([id, error.message]) };
+    sandbox.bulkActionRecordBasketItemFailure({ controller, store, recordId: 'r1', error: new Error('boom') });
+    assert.deepEqual(calls, [['r1', 'boom']]);
 });
