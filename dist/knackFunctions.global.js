@@ -4015,11 +4015,13 @@ function bulkActionGetCurrentHashState() {
 }
 
 /**
- * Restores a previously captured scene hash/query without forcing a full scene rerender.
+ * Restores a previously captured scene hash/query. By default the address changes without a scene rerender;
+ * pass `rerender` to have Knack render the page again (needed to reopen a page that was in a modal).
  * @param {Object} [options={}] - Hash restore options.
+ * @param {boolean} [options.rerender=false] - Render the restored page instead of only changing the address.
  * @returns {boolean} True when a target hash was available.
  */
-function bulkActionRestoreHashState({ path = '', query = '' } = {}) {
+function bulkActionRestoreHashState({ path = '', query = '', rerender = false } = {}) {
     const normalizedPath = knackValueResolver.toStringSafe(path).replace(/^#?/, '#');
     if (!normalizedPath || normalizedPath === '#') return false;
 
@@ -4030,12 +4032,170 @@ function bulkActionRestoreHashState({ path = '', query = '' } = {}) {
 
     const routerTarget = targetHash.startsWith('#') ? targetHash.slice(1) : targetHash;
     if (typeof Knack?.router?.navigate === 'function') {
-        Knack.router.navigate(routerTarget, false);
+        Knack.router.navigate(routerTarget, Boolean(rerender));
         Knack.setHashVars?.();
         return true;
     }
 
     window.location.hash = targetHash;
+    return true;
+}
+
+/** How long to wait for a reopened source grid's controller before giving up on reopening its basket. */
+const BULK_ACTION_REOPEN_BASKET_WAIT_MS = 5000;
+
+/** How long a cancelled form waits for Knack to leave the form's page before deciding whether to reopen the grid. */
+const BULK_ACTION_REOPEN_HASH_SETTLE_MS = 1000;
+
+/**
+ * Splits a hash path into its page segments, ignoring the leading `#` and any trailing slash.
+ * @param {string} path - Hash path, e.g. `#venues/update-venue-times/abc/`.
+ * @returns {Array<string>} Path segments.
+ */
+function bulkActionHashPathSegments(path) {
+    return knackValueResolver.toStringSafe(path).split('?')[0].replace(/^#/, '').split('/').filter(Boolean);
+}
+
+/**
+ * Says where the address is now relative to the page that holds the source grid.
+ * - `parent`: a page above the grid's page (where Knack lands after closing a modal).
+ * - `source`: the grid's page itself (e.g. the browser back button from the form).
+ * - `inside`: a page below the grid's page, such as the form's own page before Knack has left it.
+ * - `elsewhere`: anywhere else (the user followed a link away).
+ * @param {string} currentPath - Current hash path.
+ * @param {string} sourcePath - Hash path of the page holding the source grid.
+ * @returns {'parent'|'source'|'inside'|'elsewhere'} Where the address is.
+ */
+function bulkActionSourceReturnKind(currentPath, sourcePath) {
+    const current = bulkActionHashPathSegments(currentPath);
+    const source = bulkActionHashPathSegments(sourcePath);
+    if (!source.length) return 'elsewhere';
+
+    const shared = Math.min(current.length, source.length);
+    for (let index = 0; index < shared; index++) {
+        if (current[index] !== source[index]) return 'elsewhere';
+    }
+
+    if (current.length === source.length) return 'source';
+    return current.length < source.length ? 'parent' : 'inside';
+}
+
+/**
+ * Waits (up to `BULK_ACTION_REOPEN_HASH_SETTLE_MS`) while the address is still on a page below the source grid's
+ * page, i.e. while Knack hasn't yet left the form's page after closing its modal.
+ * @param {Object} bulkState - Form-flow state with `sourceHashPath`.
+ * @returns {Promise<void>} Resolves once the address has moved on, or the wait runs out.
+ */
+function bulkActionWaitToLeaveFormPage(bulkState) {
+    const startedAt = Date.now();
+    return new Promise((resolve) => {
+        const check = () => {
+            const stillOnForm = bulkActionSourceReturnKind(bulkActionGetCurrentHashState().path, bulkState?.sourceHashPath) === 'inside';
+            if (stillOnForm && Date.now() - startedAt < BULK_ACTION_REOPEN_HASH_SETTLE_MS) {
+                window.setTimeout(check, 50);
+                return;
+            }
+            resolve();
+        };
+        window.setTimeout(check, 0);
+    });
+}
+
+/**
+ * Decides whether a Knack modal close is the bulk form closing, for a form opened from a grid in a modal.
+ * The grid is gone once its form opens, so the form closing is enough, but only once the form has rendered
+ * (`tokenVerifiedAt`): the grid's own modal also closes as the form opens, and that is not the form closing.
+ * @param {Object} bulkState - Form-flow state.
+ * @param {Object} [visibility={}] - What is on screen now.
+ * @param {boolean} [visibility.activeFormVisible=false] - The bulk form is still on screen.
+ * @returns {boolean} True when the bulk form has closed.
+ */
+function bulkActionIsSourceModalFormClose(bulkState, { activeFormVisible = false } = {}) {
+    return Boolean(bulkState?.sourceInModal && bulkState?.tokenVerifiedAt && !activeFormVisible);
+}
+
+/**
+ * Decides whether closing the bulk form should take the user back to its source grid: only for a grid that was
+ * in a modal, and only on a cancel. A submit (`submitting`) closes the form itself and reopens the grid once the
+ * copies are written.
+ * @param {Object} bulkState - Form-flow state.
+ * @returns {boolean} True when the form-closed handler should reopen the grid.
+ */
+function bulkActionShouldReopenAfterFormClose(bulkState) {
+    return Boolean(bulkState?.sourceInModal && !bulkState?.submitting);
+}
+
+/**
+ * Returns basket items with a failure recorded against one of them.
+ * @param {Array<Object>} items - Basket items.
+ * @param {string} recordId - Failed record id.
+ * @param {{type: string, message: string}} failure - Classified failure.
+ * @returns {Array<Object>} Updated items.
+ */
+function bulkActionApplyBasketItemFailure(items, recordId, failure) {
+    const normalizedRecordId = knackValueResolver.toStringSafe(recordId);
+    return (Array.isArray(items) ? items : []).map((item) => {
+        if (!normalizedRecordId || item?.recordId !== normalizedRecordId) return item;
+        return { ...item, failureType: failure?.type, failureMessage: failure?.message };
+    });
+}
+
+/**
+ * Records a replication failure against a basket item. Uses the grid's controller when it is on screen, and
+ * otherwise writes straight to the basket store (a grid in a modal is gone while its form runs), so the
+ * reason still shows when the basket reopens.
+ * @param {Object} [options={}] - Failure options.
+ * @param {Object|null} [options.controller=null] - Source grid controller, if mounted.
+ * @param {Object|null} [options.store=null] - Source basket store.
+ * @param {string} options.recordId - Failed record id.
+ * @param {*} options.error - Error to classify.
+ * @returns {void}
+ */
+function bulkActionRecordBasketItemFailure({ controller = null, store = null, recordId, error } = {}) {
+    if (controller?.setBasketItemFailure) {
+        controller.setBasketItemFailure(recordId, error);
+        return;
+    }
+    if (!store?.getItems || !store?.setItems) return;
+    store.setItems(bulkActionApplyBasketItemFailure(store.getItems(), recordId, classifyBulkActionFailure(error)));
+}
+
+/**
+ * Takes the user back to a source grid that was in a modal and so was closed when its form opened.
+ * Reopens the grid's page, and once its controller mounts again opens the basket if anything is left in it
+ * (failed items after a submit, or everything after a cancel). Does nothing for grids on a normal page, or
+ * unless Knack has left the user on a page above the grid's: the back button (already on the grid's page) and a
+ * link to another page are left alone.
+ * @param {Object} bulkState - Form-flow state with `sourceInModal`, `sourceViewId` and the source hash.
+ * @returns {boolean} True when the source page was reopened.
+ */
+function bulkActionReopenSourceModal(bulkState) {
+    if (!bulkState?.sourceInModal) return false;
+
+    const sourceViewId = knackNavigator.normalizeViewId(bulkState.sourceViewId);
+    if (!sourceViewId || bulkActionFindViewRoot(sourceViewId)) return false;
+    if (bulkActionSourceReturnKind(bulkActionGetCurrentHashState().path, bulkState.sourceHashPath) !== 'parent') return false;
+
+    const reopened = bulkActionRestoreHashState({
+        path: bulkState.sourceHashPath,
+        query: bulkState.sourceHashQuery,
+        rerender: true
+    });
+    if (!reopened) return false;
+
+    const startedAt = Date.now();
+    const openBasketWhenMounted = () => {
+        const controller = bulkActionControllerStore.get(sourceViewId);
+        if (controller?.resolveViewElement?.()) {
+            if (controller.basketItems?.length) controller.openBasket();
+            return;
+        }
+        if (Date.now() - startedAt < BULK_ACTION_REOPEN_BASKET_WAIT_MS) {
+            window.setTimeout(openBasketWhenMounted, 100);
+        }
+    };
+    window.setTimeout(openBasketWhenMounted, 100);
+
     return true;
 }
 
@@ -4160,6 +4320,28 @@ function bulkActionSetChosenSelectValue({ viewId, fieldKey, value, label = '', u
     window.setTimeout(() => applyValue(1), 0);
 }
 
+/** Form notices list their basket items open up to this many items, folded beyond it. */
+const BULK_ACTION_FORM_NOTICE_OPEN_MAX = 5;
+
+/**
+ * Builds the list of basket items shown under the form notice, so users can check what they are changing
+ * while the source grid is off screen (for example when the grid sat in a modal the form replaced).
+ * Lists open when there are only a few items and fold away when there are more.
+ * @param {Object} bulkState - Form-flow state holding `recordLabels`.
+ * @returns {string} HTML for the item list, or an empty string when there are no labels.
+ */
+function bulkActionBuildFormNoticeItemList(bulkState) {
+    const labels = (Array.isArray(bulkState?.recordLabels) ? bulkState.recordLabels : [])
+        .map((label) => bulkActionNormaliseLabelText(label))
+        .filter(Boolean);
+    if (!labels.length) return '';
+
+    const items = labels.map((label) => `<li>${escapeHtml(label)}</li>`).join('');
+    const openAttribute = labels.length <= BULK_ACTION_FORM_NOTICE_OPEN_MAX ? ' open' : '';
+    return `<details class="knackBulkActionFormNoticeItems"${openAttribute}>`
+        + `<summary>Basket items (${labels.length})</summary><ul>${items}</ul></details>`;
+}
+
 /**
  * Renders or updates the explanatory notice shown on replicated forms.
  * @param {Object} [options={}] - Form notice options.
@@ -4192,7 +4374,7 @@ function bulkActionRenderFormNotice({ viewElement, bulkState, messages = {}, not
         form.insertAdjacentElement('afterbegin', notice);
     }
 
-    notice.innerHTML = `<strong>${prefix}</strong> ${additionalCount > 0 ? pluralMessage : singleMessage}`;
+    notice.innerHTML = `<strong>${prefix}</strong> ${additionalCount > 0 ? pluralMessage : singleMessage}${bulkActionBuildFormNoticeItemList(bulkState)}`;
 }
 
 /**
@@ -4430,7 +4612,7 @@ function bulkActionResolveReplicationApi(api = {}) {
  * @param {Object} [options={}] - Replication preparation options.
  * @returns {Promise<{preparedOperations: Array<Object>, failedIds: Array<string>}>} Prepared operations and preparation failures.
  */
-async function bulkActionPrepareReplicateOperations({ mode = 'create', remainingIds = [], basePayload = {}, action, sourceController = null, processedRecordId = '', sourceViewId = '', record = null, recordFieldId = '', options = {} } = {}) {
+async function bulkActionPrepareReplicateOperations({ mode = 'create', remainingIds = [], basePayload = {}, action, sourceController = null, sourceStore = null, processedRecordId = '', sourceViewId = '', record = null, recordFieldId = '', options = {} } = {}) {
     const preparedOperations = [];
     const failedIds = [];
     // Basket items ticked on another page, search or filter aren't in recordById, so fall back to the record stored with the item.
@@ -4475,7 +4657,7 @@ async function bulkActionPrepareReplicateOperations({ mode = 'create', remaining
             }
         } catch (error) {
             failedIds.push(targetId);
-            sourceController?.setBasketItemFailure(targetId, error);
+            bulkActionRecordBasketItemFailure({ controller: sourceController, store: sourceStore, recordId: targetId, error });
             bulkActionReportError(error, { sourceViewId, targetViewId: knackNavigator.normalizeViewId(action?.target), targetId, mode }, 'Bulk form replicate failed', options);
         }
     }
@@ -4549,7 +4731,7 @@ async function bulkActionReplicateFallback({ mode = 'create', operations = [], a
         } catch (error) {
             didFail = true;
             failedIds.push(targetId);
-            sourceController?.setBasketItemFailure(targetId, error);
+            bulkActionRecordBasketItemFailure({ controller: sourceController, store: sourceStore, recordId: targetId, error });
             bulkActionReportError(error, { sourceViewId, targetViewId: apiViewId, targetId, mode }, 'Bulk form replicate failed', options);
         } finally {
             if (!sourceController) continue;
@@ -5059,6 +5241,22 @@ function bulkActionGetBaseCssText() {
     color: #24527a;
     font-size: 13px;
     line-height: 1.45;
+}
+
+.knackBulkActionFormNoticeItems {
+    margin-top: 6px;
+}
+
+.knackBulkActionFormNoticeItems summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.knackBulkActionFormNoticeItems ul {
+    max-height: 12em;
+    margin: 4px 0 0;
+    padding-left: 20px;
+    overflow-y: auto;
 }
 
 @media (max-width: 640px) {
@@ -5862,14 +6060,7 @@ class BulkActionGridController {
         if (!normalizedRecordId) return;
 
         const failure = this.bulkActionsApi.classifyFailure(error);
-        const nextItems = this.basketStore.getItems().map((item) => {
-            if (item.recordId !== normalizedRecordId) return item;
-            return {
-                ...item,
-                failureType: failure.type,
-                failureMessage: failure.message
-            };
-        });
+        const nextItems = bulkActionApplyBasketItemFailure(this.basketStore.getItems(), normalizedRecordId, failure);
 
         this.basketItems = this.basketStore.setItems(nextItems);
         this.syncBasketUi();
@@ -6200,10 +6391,15 @@ class BulkActionGridController {
         const sessionKey = bulkActionBuildFormFlowSessionKey(this.namespace, action.target);
         const navToken = bulkActionMakeToken();
         const sourceHashState = bulkActionGetCurrentHashState();
+        const labelById = new Map(this.basketItems.map((item) => [item.recordId, knackValueResolver.toStringSafe(item?.label)]));
+        // Knack shows one modal at a time, so a form opened from a grid in a modal replaces that grid.
+        const sourceInModal = Boolean(this.resolveViewElement()?.closest?.('.kn-modal'));
 
         bulkActionWriteFormFlowState(sessionKey, {
             sourceViewId: this.viewId,
             recordIds,
+            recordLabels: recordIds.map((recordId) => labelById.get(recordId) || ''),
+            sourceInModal,
             actionKey: knackValueResolver.toStringSafe(action?.key),
             recordFieldId: action.recordFieldId || '',
             firstRecordLabel: knackValueResolver.toStringSafe(firstItem?.label),
@@ -6387,6 +6583,11 @@ async function replicateBulkActionSubmittedRecord({ action, bulkState, record, a
             });
             sourceController.basketModal.close();
         }
+        if (bulkState?.sourceInModal) {
+            await bulkActionCloseModalIfOpen();
+            await bulkActionWaitToLeaveFormPage(bulkState);
+            bulkActionReopenSourceModal(bulkState);
+        }
         return { failedIds: [], total: recordIds.length };
     }
 
@@ -6407,6 +6608,7 @@ async function replicateBulkActionSubmittedRecord({ action, bulkState, record, a
         basePayload,
         action,
         sourceController,
+        sourceStore,
         processedRecordId,
         sourceViewId,
         record,
@@ -6464,7 +6666,7 @@ async function replicateBulkActionSubmittedRecord({ action, bulkState, record, a
 
         if (targetId && progress.error) {
             failedIds.push(targetId);
-            sourceController?.setBasketItemFailure(targetId, progress.error);
+            bulkActionRecordBasketItemFailure({ controller: sourceController, store: sourceStore, recordId: targetId, error: progress.error });
             bulkActionReportError(progress.error, { sourceViewId, targetViewId: apiViewId, targetId, mode }, 'Bulk form replicate failed', options);
         }
 
@@ -6534,10 +6736,14 @@ async function replicateBulkActionSubmittedRecord({ action, bulkState, record, a
     }
 
     await bulkActionCloseModalIfOpen();
-    bulkActionRestoreHashState({
-        path: bulkState?.sourceHashPath,
-        query: bulkState?.sourceHashQuery
-    });
+    // A grid that was in a modal is reopened (and so reloaded); a grid on a normal page is still there and is refreshed below.
+    if (bulkState?.sourceInModal) await bulkActionWaitToLeaveFormPage(bulkState);
+    if (!bulkActionReopenSourceModal(bulkState)) {
+        bulkActionRestoreHashState({
+            path: bulkState?.sourceHashPath,
+            query: bulkState?.sourceHashQuery
+        });
+    }
 
     if (typeof apiClient.refreshView === 'function' && document.getElementById(sourceViewId)) {
         try {
@@ -6595,6 +6801,13 @@ function registerBulkActionFormReplicateWorkflow({ namespace = 'KNACK_BULK', act
             context: closeContext,
             callback: ({ context }) => {
                 bulkActionResetPendingFormFlow(sessionKey);
+                // Closed without submitting: take the user back to a grid that was in a modal, basket and all.
+                // A submit closes the form itself and reopens the grid once the copies are written.
+                // Waits (briefly) for Knack to leave the form's page first, so the reopen only happens when Knack has
+                // left the user on a page above the grid's, not after the back button or a link to another page.
+                if (bulkActionShouldReopenAfterFormClose(bulkState)) {
+                    bulkActionWaitToLeaveFormPage(bulkState).then(() => bulkActionReopenSourceModal(bulkState));
+                }
                 if (typeof callback === 'function') {
                     callback(context || closeContext);
                 }
@@ -6677,7 +6890,8 @@ function registerBulkActionFormReplicateWorkflow({ namespace = 'KNACK_BULK', act
             const activeFormViewId = knackNavigator.normalizeViewId(bulkState.activeFormViewId || formViewId);
             const sourceViewVisible = Boolean(sourceViewId && bulkActionFindViewRoot(sourceViewId));
             const activeFormVisible = Boolean(activeFormViewId && bulkActionFindViewRoot(activeFormViewId));
-            if (sourceViewVisible && !activeFormVisible) {
+            const sourceModalFormClosed = bulkActionIsSourceModalFormClose(bulkState, { activeFormVisible });
+            if ((sourceViewVisible || sourceModalFormClosed) && !activeFormVisible) {
                 handleFormClosed(activeFormViewId);
             }
         }, 0);
@@ -6734,6 +6948,9 @@ function registerBulkActionFormReplicateWorkflow({ namespace = 'KNACK_BULK', act
         };
 
         try {
+            // Marks the close below as part of the submit, so the form-closed handler doesn't reopen the grid as if
+            // it were a cancel. The close still clears the saved form-flow state; the copies below use latestBulkState.
+            bulkActionMergeFormFlowState(sessionKey, { submitting: true });
             await bulkActionCloseModalIfOpen();
 
             const result = await replicateBulkActionSubmittedRecord({

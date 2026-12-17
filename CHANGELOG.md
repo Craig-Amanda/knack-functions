@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-17
+
+<!-- pr:118 fix/bulk-actions-grid-in-modal - amandajane-mo -->
+- `_bulk_actions`: form actions list the basket items in the form's notice (open for up to 5 items, folded beyond), so users can check what they are changing.
+- `_bulk_actions`: a grid on a page that opens in a modal is reopened after its form action is submitted or cancelled, and its basket opens if anything is left in it. Before, Knack's one-modal-at-a-time rule closed the grid and basket when the form opened, and users landed on the parent page afterwards.
+
 ## 2026-12-15
 
 <!-- pr:116 feat/hide-empty-grid-columns-by-header - amandajane-mo -->

@@ -1,7 +1,7 @@
 {
   "name": "knack-functions",
   "file": "dist/knackFunctions.global.min.js",
-  "sri": "sha384-66BW/qQH/yFbSq9uWvwrMCRYoDw3xjFep6MS/fs4qdOpPyzeStIEh7dDUOClwjPL",
-  "commit": "71fe337",
-  "builtAt": "2026-12-15T17:56:21Z"
+  "sri": "sha384-QaQ35KX0s0pwA38Qkg8crmfH47nmX9QCLUamgxJPlGo5ItdE+UEMVZYlqoUISrze",
+  "commit": "fdc1f92",
+  "builtAt": "2026-12-17T17:38:09Z"
 }
