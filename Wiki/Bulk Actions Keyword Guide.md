@@ -190,6 +190,11 @@ Behavior:
 - The Basket opens.
 - When you run “Assign Task”, you submit the form once.
 - The submission is then replicated to the remaining basket records via API updates.
+- The form's notice lists the basket items (open for up to 5 items, folded away for more), so users can check what they are changing.
+
+### Grids inside a modal
+
+Knack shows one modal at a time, so when the grid is on a page that opens in a modal, opening a form action replaces the grid (and its basket) with the form. The basket's contents are kept. When the form is submitted, or closed without submitting, the grid's modal page is opened again, and the basket opens if anything is left in it (items that failed, or everything after a cancel). A grid on a normal page stays under the form's modal and is refreshed in place, as before.
 
 ### Update action with a callback
 
